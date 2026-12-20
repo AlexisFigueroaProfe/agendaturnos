@@ -1,0 +1,118 @@
+# ==========================================================
+# Pipeline CI/CD de AgendaTurnos
+# Flujo: build -> test -> deploy (simulado)
+# ==========================================================
+name: CI-CD AgendaTurnos
+
+# DISPARADORES: se ejecuta en cada push y en cada pull request
+on:
+  push:
+  pull_request:
+
+jobs:
+  # ---------------- JOB 1: BUILD ----------------
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      # Descarga el código del repositorio en el runner
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Verifica archivos mínimos; si falta alguno, falla y el pipeline se detiene
+      - name: Verificar archivos requeridos
+        run: |
+          test -f src/index.html
+          test -f src/styles.css
+          test -f src/verificacion.html
+          test -f Dockerfile
+          test -f docker-compose.yml
+
+      # Construye la imagen Docker del servicio
+      - name: Construir imagen Docker
+        run: docker build -t agendaturnos:ci .
+
+      - name: Listar imagen construida
+        run: docker images agendaturnos:ci
+
+  # ---------------- JOB 2: TEST ----------------
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    # DEPENDENCIA: solo corre si build terminó correctamente
+    needs: build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Comprobaciones del contenido (si grep no encuentra el texto, el step falla)
+      - name: Comprobar contenido de la página
+        run: |
+          grep -q "AgendaTurnos" src/index.html
+          grep -q "Especialidades" src/index.html
+          grep -q "Horarios disponibles" src/index.html
+          grep -q "Solicitar hora" src/index.html
+          grep -q "SERVICIO_OK" src/verificacion.html
+
+      - name: Construir imagen para pruebas
+        run: docker build -t agendaturnos:ci .
+
+      - name: Levantar contenedor de prueba
+        run: docker run -d --name test-web -p 8080:80 agendaturnos:ci
+
+      # Reintenta hasta 15 veces; si nunca responde 200, el step falla
+      - name: Probar ruta verificacion.html
+        run: |
+          for i in $(seq 1 15); do
+            curl -fsS http://localhost:8080/verificacion.html | tee respuesta.html && break
+            echo "Intento $i sin respuesta, reintentando..."
+            sleep 2
+          done
+          grep -q "SERVICIO_OK" respuesta.html
+
+      - name: Probar página principal (HTTP 200)
+        run: curl -fsS -o /dev/null -w "HTTP %{http_code}\n" http://localhost:8080/
+
+      - name: Mostrar logs del contenedor
+        if: always()
+        run: docker logs test-web
+
+      # always(): limpia el contenedor aunque un step anterior haya fallado
+      - name: Limpiar contenedor de prueba
+        if: always()
+        run: docker rm -f test-web
+
+  # ---------------- JOB 3: DEPLOY (SIMULADO) ----------------
+  deploy:
+    name: Deploy (simulado)
+    runs-on: ubuntu-latest
+    # DEPENDENCIA: requiere que test haya pasado
+    needs: test
+    # CONDICIÓN: solo en push a la rama main (nunca en pull requests)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Levantar servicio con Docker Compose
+        run: docker compose up -d --build
+
+      - name: Estado de los contenedores
+        run: docker compose ps
+
+      - name: Consultar verificacion.html
+        run: |
+          for i in $(seq 1 15); do
+            curl -fsS http://localhost:8080/verificacion.html && break
+            sleep 2
+          done
+          curl -fsS http://localhost:8080/verificacion.html | grep -q "SERVICIO_OK"
+
+      - name: Mostrar logs del servicio
+        if: always()
+        run: docker compose logs
+
+      # Finaliza limpiamente aunque haya fallado algo antes
+      - name: Finalizar contenedores
+        if: always()
+        run: docker compose down
