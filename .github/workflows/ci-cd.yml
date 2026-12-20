@@ -61,13 +61,17 @@ jobs:
         run: docker run -d --name test-web -p 8080:80 agendaturnos:ci
 
       # Reintenta hasta 15 veces; si nunca responde 200, el step falla
+      # Reintenta hasta 15 veces; si nunca responde 200, el step falla
       - name: Probar ruta verificacion.html
         run: |
           for i in $(seq 1 15); do
-            curl -fsS http://localhost:8080/verificacion.html | tee respuesta.html && break
+            if curl -fsS http://localhost:8080/verificacion.html -o respuesta.html; then
+              break
+            fi
             echo "Intento $i sin respuesta, reintentando..."
             sleep 2
           done
+          cat respuesta.html
           grep -q "SERVICIO_OK" respuesta.html
 
       - name: Probar página principal (HTTP 200)
